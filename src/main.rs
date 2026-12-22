@@ -106,6 +106,15 @@ struct HistMessage {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Rust starts with SIGPIPE ignored, so printing into a pipe whose reader
+    // has gone (`| head`, a closed fzf) panics instead of ending quietly the
+    // way other command-line tools do. Sockets don't need the ignore: the
+    // standard library sends on them with MSG_NOSIGNAL.
+    #[cfg(unix)]
+    // SAFETY: plain FFI call that only resets a disposition, no handler.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let mut verbose = false;
     let mut no_color = false;
     let mut backfill_arg: Option<String> = None;
@@ -1139,17 +1148,19 @@ async fn fetch_channels(
             }
             let name = item.get("name").and_then(Value::as_str).filter(|s| !s.is_empty());
             let is_mpim = item.get("is_mpim").and_then(Value::as_bool) == Some(true);
+            let dm_user = item.get("user").and_then(Value::as_str);
             let (display, kind) = if let (true, Some(n)) = (is_mpim, name) {
                 (group_dm_name(n), "group")
             } else if let Some(n) = name {
                 (format!("#{n}"), "channel")
-            } else if let Some(dm_user) = item.get("user").and_then(Value::as_str) {
+            } else if let Some(dm_user) = dm_user {
                 let uname = users.get(dm_user).cloned().unwrap_or_else(|| dm_user.to_string());
                 (format!("DM: {uname}"), "dm")
             } else {
                 (id.to_string(), "unknown")
             };
-            channels.push(ChannelRow { id: id.to_string(), name: display, kind });
+            let user_id = if kind == "dm" { dm_user.map(str::to_string) } else { None };
+            channels.push(ChannelRow { id: id.to_string(), name: display, kind, user_id });
         }
 
         cursor = next_cursor(&resp);
